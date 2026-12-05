@@ -1,7 +1,11 @@
 import * as S from '../js/scenario.js';
-const st = { ...S.DEFAULTS };
-const req = S.solveRequiredM(st).M;
-const dT = S.solveRequiredDT(st).dT;
-const c = S.cascade({ ...st, epLaw: 'required', reqM: req });
-console.log('required multiplier', req.toFixed(2), '| required dT', dT.toFixed(1), 'C');
-console.log('cascade', c.events.map(e => `${e.id} ${e.t.toFixed(3)}`).join(', '));
+import * as H from '../js/hypotheses.js';
+const st = { ...S.DEFAULTS, SCF_M4N: 1 };
+const req = S.solveRequiredM(st).M, w = H.solveWorkmanship(st);
+console.log('speed-up needed at M4N-T', req.toFixed(2), '| equivalent extra zinc stress', ((w - 1) * 100).toFixed(0) + '%');
+const a = H.mechanismAudit(st, req);
+a.rows.forEach(r => console.log(' ', r.mech.padEnd(42), 'needs', r.ratio ? r.ratio.toExponential(1) + 'x available current' : r.note));
+console.log('harshness vs typical socket', H.harshness(st).total.toFixed(1));
+const s2 = { ...st, epLaw: 'workmanship', SCF_M4N: w };
+const c = S.cascade(s2);
+console.log('cascade (ordinary creep):', c.events.map(e => `${e.id} ${e.t.toFixed(3)}`).join(', '));

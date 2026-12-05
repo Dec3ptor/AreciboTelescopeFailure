@@ -4,17 +4,21 @@ import * as M from './model.js';
 
 export const DEFAULTS = {
   // socket mechanics
-  Le_in: 16, SCF: 4, Lz_cm: 5, Tmean_C: 26, Tamp_C: 4,
+  Le_in: 16, SCF: 4, Lz_cm: 5, Tmean_C: 23.7, Tamp_C: 4,
+  // calibration reference: 'fleet' = a typical socket elsewhere, 'arecibo' = an ordinary socket under Arecibo's own conditions
+  calMode: 'platform', fleetLoadFrac: 0.33, fleetT_C: 12, SCF_M4N: 1,
+  // solar heating (peak rise at noon, degC); platform-end sockets partly shaded
+  sunPk_tower: 6.4, sunPk_platform: 3.2, sunPk_main: 6.4,
   baseSlip_in: 0.0625, baseYears: 50,      // calibration: an ordinary socket creeps <= 1/16 in over 50 yr
   seat_in: 0.375, s_c_in: 0.75, s_f_in: 2.5, kw: 1.5, loss: 0.55,
-  maria_ds_in: 0.25, maria_on: true, kJump: 1.0, beta_main: 0.97, qM4: [0.42, 0.47, 0.44, 1.25],
-  dTsun_tower_C: 0, dTsun_platform_C: 0,
+  maria_ds_in: 0.25, maria_on: true, kJump: 1.0, beta_main: 0.808, qM4: [0.427, 0.457, 0.437, 1.25], autoBeta: true, sigmaSCF: 0.15,
+  dTsun_tower_C: 0, dTsun_platform_C: 0,   // extra sustained offsets (hypothesis knob)
   // electromagnetics
   S_per_MW: 28, g: 1, duty430: 0.10, dutyS: 0.05, rect: 0.0, K_ew: 1e-3,
   sbandAfterMaria: true,
   phi_auxTower: 1.0, phi_auxPlatform: 0.1, phi_mainTower: 0.2,
   // EP law
-  epLaw: 'none',           // none | wind | lowE | dose | required
+  epLaw: 'workmanship',    // workmanship | none | wind | lowE | dose | required
   lowE_transfer: 1, dose_Qref: 1e5, dose_Mmax: 1, reqM: null,
   // galvanic
   anode: 'Mg', cathode: 'Zn', rhoFilm: 100, filmThk_um: 100, path_mm: 10, width_mm: 300, rp: 1, area_cm2: 100,
@@ -37,7 +41,7 @@ export function socketJ(t, st, cable, phi) {
   return activeRadars(t, st).map(r => {
     const S = radarS(r.Pavg, st);
     const I = M.inducedCurrent({ S, D_m: cable.D_in * M.C.IN, g: st.g });
-    const z = M.zincCurrentDensity({ I, phi, cable, f: r.f, Le_m: st.Le_in * M.C.IN });
+    const z = M.zincCurrentDensity({ I, phi, cable, f: r.f, Le_m: LeFor(st, cable) });
     const duty = r.id === '430' ? st.duty430 : st.dutyS;
     return { r, S, I, duty, ...z };
   });
@@ -46,7 +50,7 @@ export function socketJ(t, st, cable, phi) {
 // Electromagnetic creep multiplier, time-averaged over transmitter duty.
 export function emMultFactory(st, cable, phi, loadFn) {
   return (t, Q) => {
-    if (st.epLaw === 'none') return { M: 1, j: 0 };
+    if (st.epLaw === 'none' || st.epLaw === 'workmanship') return { M: 1, j: 0 };
     if (st.epLaw === 'required') {
       // step on with the 1997 S-band upgrade at the required strength, scaled by path factor
       const on = t >= 1997 && (st.sbandAfterMaria || t < M.OBS.maria);
@@ -57,7 +61,7 @@ export function emMultFactory(st, cable, phi, loadFn) {
     for (const p of parts) {
       let Mon = 1;
       if (st.epLaw === 'wind') {
-        const { tauMouth } = M.socketShear(loadFn(t), cable, st.Le_in * M.C.IN, st.SCF);
+        const { tauMouth } = M.socketShear(loadFn(t), cable, LeFor(st, cable), st.SCF);
         Mon = M.epElectronWind({ tau: tauMouth, j_Amm2: p.j_Amm2, K_MPa_per_Amm2: st.K_ew, rectified: st.rect });
       } else if (st.epLaw === 'lowE') {
         Mon = M.epLowEnergy({ j_Amm2: p.j_Amm2, transfer: st.lowE_transfer });
@@ -71,10 +75,23 @@ export function emMultFactory(st, cable, phi, loadFn) {
   };
 }
 
+export const LeFor = (st, cable) => st.Le_in * M.C.IN * cable.D_in / 3.25;   // basket scales with rope diameter
+
 export function calibratedA(st) {
+  // 'platform': Arecibo's own aux platform-end sockets showed no creep beyond
+  //   seating in 23 yr  -> <= baseSlip over 23 yr at their load, climate, shade
+  // 'fleet':    a typical socket elsewhere -> <= baseSlip over baseYears at fleet load/temperature
+  // 'arecibo':  an ordinary socket under Arecibo tower conditions (no sun) -> baseSlip over baseYears
+  const mode = st.calMode;
+  if (mode === 'platform') return M.calibrateA({
+    cable: M.CABLES.auxMain, T_kip: 600 - 15.7, Tmean: st.Tmean_C + 273.15, Tamp: st.Tamp_C, sunPk: st.sunPk_platform,
+    Le_m: LeFor(st, M.CABLES.auxMain), SCF: st.SCF, Lz_m: st.Lz_cm / 100, targetSlip_in: st.baseSlip_in, years: 23,
+  });
+  const fleet = mode === 'fleet';
   return M.calibrateA({
-    cable: M.CABLES.auxMain, T_kip: 600, Tmean: st.Tmean_C + 273.15, Tamp: st.Tamp_C,
-    Le_m: st.Le_in * M.C.IN, SCF: st.SCF, Lz_m: st.Lz_cm / 100,
+    cable: M.CABLES.auxMain, T_kip: fleet ? st.fleetLoadFrac * M.CABLES.auxMain.MBS : 600,
+    Tmean: (fleet ? st.fleetT_C : st.Tmean_C) + 273.15, Tamp: st.Tamp_C, sunPk: 0,
+    Le_m: LeFor(st, M.CABLES.auxMain), SCF: st.SCF, Lz_m: st.Lz_cm / 100,
     targetSlip_in: st.baseSlip_in, years: st.baseYears,
   });
 }
@@ -82,8 +99,8 @@ export function calibratedA(st) {
 function sockParams(st, A, o) {
   return {
     cable: o.cable, load: o.load, t0: o.t0, t1: o.t1, dt_yr: o.dt ?? 1 / 365,
-    A, Le_m: st.Le_in * M.C.IN, SCF: st.SCF, Lz_m: st.Lz_cm / 100,
-    Tmean: st.Tmean_C + 273.15, Tamp: st.Tamp_C, dTsun: o.dTsun ?? 0,
+    A, Le_m: LeFor(st, o.cable), SCF: st.SCF * (o.scfMult ?? 1), Lz_m: st.Lz_cm / 100,
+    Tmean: st.Tmean_C + 273.15 + (o.dTsun ?? 0), Tamp: st.Tamp_C, dTsun: 0, sunPk: o.sunPk ?? 0,
     emMult: emMultFactory(st, o.cable, o.phi, o.load),
     s0_in: o.s0 ?? st.seat_in, seat_in: st.seat_in, beta: o.beta ?? 0, kJump: st.kJump, s_c_in: st.s_c_in, s_f_in: st.s_f_in, kw: st.kw, loss: st.loss * (o.quality ?? 1),
     events: st.maria_on ? [{ t: M.OBS.maria, ds_in: st.maria_ds_in * (o.mariaScale ?? 1) }] : [],
@@ -94,8 +111,8 @@ function sockParams(st, A, o) {
 export function auxPair(st) {
   const A = calibratedA(st);
   const load = () => 600;
-  const tower = M.simulateSocket(sockParams(st, A, { cable: M.CABLES.auxMain, load, t0: 1997, t1: 2021, phi: st.phi_auxTower, dTsun: st.dTsun_tower_C, dt: 1 / 120 }));
-  const plat = M.simulateSocket(sockParams(st, A, { cable: M.CABLES.auxMain, load: () => 600 - 15.7, t0: 1997, t1: 2021, phi: st.phi_auxPlatform, dTsun: st.dTsun_platform_C, dt: 1 / 120, mariaScale: 0 }));
+  const tower = M.simulateSocket(sockParams(st, A, { cable: M.CABLES.auxMain, load, t0: 1997, t1: 2021, phi: st.phi_auxTower, dTsun: st.dTsun_tower_C, sunPk: st.sunPk_tower, scfMult: st.SCF_M4N, dt: 1 / 120 }));
+  const plat = M.simulateSocket(sockParams(st, A, { cable: M.CABLES.auxMain, load: () => 600 - 15.7, t0: 1997, t1: 2021, phi: st.phi_auxPlatform, dTsun: st.dTsun_platform_C, sunPk: st.sunPk_platform, dt: 1 / 120, mariaScale: 0 }));
   return { A, tower, plat };
 }
 
@@ -134,8 +151,8 @@ export function cascade(st) {
   const A = calibratedA(st);
   const qual = st.qM4;
   const mk = (cable, phi, extra = {}) => sockParams(st, A, { cable, load: () => 0, t0: 0, t1: 0, phi, ...extra });
-  const aux = { id: 'M4N-T', p: mk(M.CABLES.auxMain, st.phi_auxTower, { dTsun: st.dTsun_tower_C }), s: st.seat_in, Q: 0, alive: true, t0: 1997, hist: { t: [], s: [], cap: [], load: [] }, failT: null };
-  const mains = qual.map((q, i) => ({ id: `M4-${i + 1}`, q, p: mk(M.CABLES.origMain, st.phi_mainTower, { beta: st.beta_main * q }), s: st.seat_in, Q: 0, alive: true, t0: 1963.9, hist: { t: [], s: [], cap: [], load: [] }, failT: null }));
+  const aux = { id: 'M4N-T', p: mk(M.CABLES.auxMain, st.phi_auxTower, { dTsun: st.dTsun_tower_C, sunPk: st.sunPk_tower, scfMult: st.SCF_M4N }), s: st.seat_in, Q: 0, alive: true, t0: 1997, hist: { t: [], s: [], cap: [], load: [] }, failT: null };
+  const mains = qual.map((q, i) => ({ id: `M4-${i + 1}`, q, p: mk(M.CABLES.origMain, st.phi_mainTower, { beta: st.beta_main * q, sunPk: st.sunPk_main }), s: st.seat_in, Q: 0, alive: true, t0: 1963.9, hist: { t: [], s: [], cap: [], load: [] }, failT: null }));
   const all = [aux, ...mains];
   const events = [];
   const nMains = () => mains.filter(m => m.alive).length;

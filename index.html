@@ -21,6 +21,7 @@
 
 <nav class="tabs wrap" role="tablist">
   <button data-tab="results" class="on">Results</button>
+  <button data-tab="cause">Long exposure &amp; cause</button>
   <button data-tab="timeline">Timeline</button>
   <button data-tab="structure">Structure</button>
   <button data-tab="creep">Zinc creep</button>
@@ -37,7 +38,15 @@
     <h2>What the model says</h2>
     <div id="verdict"></div>
   </div>
-  <div class="panel"><h3>Required vs. available acceleration</h3><p class="cap">The bar marks the creep-rate multiplier needed to fail M4N-T on 10 Aug 2020. Each row shows what one mechanism supplies with the current settings. Log scale.</p><div id="gapChart"></div></div>
+  <div class="panel"><h3>Required vs. available acceleration</h3><p class="cap">The bar marks the creep-rate multiplier needed to fail M4N-T on 10 Aug 2020. Electrical rows show what each mechanism supplies under the Radar-tab settings. Log scale.</p><div id="gapChart"></div></div>
+</section>
+
+<section id="cause" class="tab">
+  <div class="prose" id="causeVerdict"></div>
+  <div class="panel"><h3>1 · The long-exposure equivalence, quantified</h3><p class="cap">The committee's idea is that a small current over decades can do what a large current does in seconds. If the effect depended on total charge or total Joule energy, Arecibo's dose would indeed be large. Compare:</p><div id="doseTable"></div></div>
+  <div class="panel"><h3>2 · Does any mechanism actually accumulate?</h3><p class="cap">Each physical route by which current acts on zinc, written from its governing equation. "Needs" is the current density, and the radar power density on the cables, that would produce the creep speed-up the record requires.</p><div id="auditTable"></div></div>
+  <div class="panel"><h3>3 · The alternative: ordinary creep under unusually harsh conditions</h3><div id="harshBars"></div></div>
+  <div class="panel"><h3>4 · Evidence scorecard</h3><div id="scorecard"></div></div>
 </section>
 
 <section id="timeline" class="tab">

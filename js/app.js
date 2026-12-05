@@ -1,12 +1,14 @@
 import * as M from './model.js';
 import * as S from './scenario.js';
 import { lineChart } from './chart.js';
+import * as H from './hypotheses.js';
 
 const st = structuredClone(S.DEFAULTS);
 const $ = (id) => document.getElementById(id);
 const f2 = (v, d = 2) => (v === null || v === undefined || !isFinite(v)) ? '—' : (+v).toFixed(d);
 const sci = (v, d = 2) => (!isFinite(v) || v === 0) ? (v === 0 ? '0' : '—') : (Math.abs(v) >= 1e4 || Math.abs(v) < 1e-2 ? v.toExponential(d) : (+v).toPrecision(d + 1));
 const dateOf = (t) => { if (t === null || t === undefined) return 'no failure'; const y = Math.floor(t); const n = (y % 4 === 0) ? 366 : 365; const d = new Date(Date.UTC(y, 0, 1) + Math.floor((t - y) * n) * 864e5); return d.toISOString().slice(0, 10); };
+const big = (v) => !isFinite(v) ? '—' : v < 1e4 ? Math.round(v).toLocaleString() : `${(v / 10 ** Math.floor(Math.log10(v))).toFixed(0)} × 10<sup>${Math.floor(Math.log10(v))}</sup>`;
 const days = (a, b) => Math.round((a - b) * 365.25);
 
 // ---------------------------------------------------------------- controls
@@ -48,6 +50,7 @@ function resetBtn(parent) {
 }
 
 const EP_LAWS = [
+  ['workmanship', 'Ordinary creep, with M4N-T socket built worse (solved)'],
   ['required', 'Required multiplier (solved from the record)'],
   ['none', 'None: ordinary zinc creep only'],
   ['wind', 'Electron wind (physics, AC + rectified part)'],
@@ -56,11 +59,10 @@ const EP_LAWS = [
 ];
 
 function buildControls() {
-  st.epLaw = 'required';
   // Timeline
   let c = $('ctlTimeline');
   group(c, 'Creep acceleration');
-  select(c, 'epLaw', 'Mechanism driving extra creep', EP_LAWS, '"Required" solves for the multiplier that fails M4N-T on 10 Aug 2020, scaled by each socket\'s current-path factor.');
+  select(c, 'epLaw', 'What makes M4N-T creep faster', EP_LAWS, 'Both "solved" options are fitted so M4N-T fails on 10 Aug 2020. The workmanship option raises the zinc stress in that one socket. The electrical option speeds creep in every socket in proportion to its current-path factor.');
   check(c, 'sbandAfterMaria', 'S-band radar operating after Maria', 'Planetary radar resumed in Dec 2017. The 430 MHz line feed was lost in the storm.');
   group(c, 'Current path to ground (φ)');
   slider(c, 'phi_auxTower', 'Aux main, tower end', 0, 1, 0.01, { hint: 'The current must cross all the zinc to reach the tower frame.' });
@@ -73,6 +75,7 @@ function buildControls() {
   slider(c, 's_c_in', 'Wedge-loss tipping point', 0.4, 1.5, 0.01, { unit: 'in', fmt: (v) => v.toFixed(2) });
   slider(c, 'kw', 'Stress rise past tipping', 0, 5, 0.05);
   slider(c, 'loss', 'Capacity lost at full pullout', 0, 0.9, 0.01);
+  check(c, 'autoBeta', 'Auto-fit hidden damage to the 6 Nov failure');
   slider(c, 'beta_main', 'Hidden wire damage, mains', 0, 3, 0.01, { unit: 'MBS/in', fmt: (v) => v.toFixed(2), hint: 'Outer-wire breaks hidden in the socket. The committee puts the real M4 safety factor near 1.0.' });
   slider(c, 'kJump', 'Plastic slip on load jumps', 0, 3, 0.05);
   resetBtn(c);
@@ -96,11 +99,20 @@ function buildControls() {
   slider(c, 'SCF', 'Shear concentration at mouth', 1, 10, 0.1, { hint: 'Shear lag: the front of the socket carries most of the load (NESC FE model).' });
   slider(c, 'Lz_cm', 'Creeping zone length', 1, 15, 0.5, { unit: 'cm', fmt: (v) => v.toFixed(1), hint: 'NASEM: ~5 cm near the aperture.' });
   group(c, 'Calibration of A');
-  slider(c, 'baseSlip_in', 'Ordinary socket creep', 0.005, 0.5, 0.005, { unit: 'in', fmt: (v) => v.toFixed(3), log: true });
-  slider(c, 'baseYears', '… over', 10, 100, 1, { unit: 'yr', fmt: (v) => v.toFixed(0), hint: 'A century of spelter-socket use with no recorded creep failure pins this low.' });
-  slider(c, 'Tmean_C', 'Mean ambient', 18, 32, 0.5, { unit: '°C', fmt: (v) => v.toFixed(1) });
+  select(c, 'calMode', 'Calibrate zinc creep against', [['platform', 'Arecibo aux platform-end sockets (no creep in 23 yr)'], ['fleet', 'A typical socket elsewhere (fleet)'], ['arecibo', 'An ordinary socket at Arecibo, no sun']], 'Platform: use the four sockets on the same cables that never moved past seating. Fleet: assume sockets elsewhere creep this little.');
+  slider(c, 'baseSlip_in', 'Allowed creep', 0.005, 0.5, 0.005, { unit: 'in', fmt: (v) => v.toFixed(3), log: true, hint: 'Platform mode uses 23 yr. Other modes use the span below.' });
+  slider(c, 'baseYears', '… over', 10, 100, 1, { unit: 'yr', fmt: (v) => v.toFixed(0) });
+  slider(c, 'fleetLoadFrac', 'Fleet sustained load', 0.15, 0.5, 0.01, { fmt: (v) => Math.round(v * 100) + '% MBS', hint: 'Typical bridge hanger or stay: dead load is a third or less of breaking strength.' });
+  slider(c, 'fleetT_C', 'Fleet mean temperature', 0, 30, 0.5, { unit: '°C', fmt: (v) => v.toFixed(1) });
+  group(c, 'Arecibo climate and sun');
+  slider(c, 'Tmean_C', 'Mean ambient', 18, 32, 0.1, { unit: '°C', fmt: (v) => v.toFixed(1), hint: 'Arecibo Observatory station, 1981–2010: 23.7 °C.' });
   slider(c, 'Tamp_C', 'Daily swing (±)', 0, 12, 0.5, { unit: '°C', fmt: (v) => v.toFixed(1) });
-  slider(c, 'dTsun_tower_C', 'Extra solar heating, tower sockets', 0, 40, 0.5, { unit: '°C', fmt: (v) => v.toFixed(1), hint: 'Competing hypothesis: hotter sockets, no electrical effect.' });
+  slider(c, 'sunPk_tower', 'Noon solar rise, tower sockets', 0, 30, 0.1, { unit: '°C', fmt: (v) => v.toFixed(1), hint: 'Heat balance αG/(πh): α 0.3 (white paint), G 1,000 W/m², h 15 W/m²K → 6.4 °C.' });
+  slider(c, 'sunPk_platform', 'Noon solar rise, platform sockets', 0, 30, 0.1, { unit: '°C', fmt: (v) => v.toFixed(1), hint: 'Assumed half-shaded by the platform structure.' });
+  slider(c, 'sunPk_main', 'Noon solar rise, main tower sockets', 0, 30, 0.1, { unit: '°C', fmt: (v) => v.toFixed(1) });
+  slider(c, 'dTsun_tower_C', 'Extra sustained heating, tower sockets', 0, 40, 0.5, { unit: '°C', fmt: (v) => v.toFixed(1), hint: 'Hypothesis knob, set to zero by default.' });
+  group(c, 'Workmanship scatter');
+  slider(c, 'sigmaSCF', 'Socket-to-socket stress scatter (σ, lognormal)', 0.05, 0.4, 0.01, { fmt: (v) => v.toFixed(2), hint: 'Hand-broomed, hand-poured sockets. 0.15 means a typical socket is within about ±15% of nominal.' });
 
   // EM
   c = $('ctlEM');
@@ -139,17 +151,26 @@ function schedule() { clearTimeout(pending); pending = setTimeout(run, 120); }
 let cache = {};
 function run() {
   const t0 = performance.now();
-  const key = JSON.stringify([st.Le_in, st.SCF, st.Lz_cm, st.Tmean_C, st.Tamp_C, st.baseSlip_in, st.baseYears, st.seat_in, st.s_c_in, st.s_f_in, st.kw, st.loss, st.maria_ds_in, st.maria_on, st.sbandAfterMaria, st.phi_auxTower, st.dTsun_tower_C]);
+  const key = JSON.stringify([st.Le_in, st.SCF, st.Lz_cm, st.Tmean_C, st.Tamp_C, st.baseSlip_in, st.baseYears, st.seat_in, st.s_c_in, st.s_f_in, st.kw, st.loss, st.maria_ds_in, st.maria_on, st.sbandAfterMaria, st.phi_auxTower, st.dTsun_tower_C, st.calMode, st.fleetLoadFrac, st.fleetT_C, st.sunPk_tower, st.sunPk_platform]);
   if (cache.key !== key) {
-    cache = { key, req: S.solveRequiredM({ ...st, epLaw: 'none' }), reqDT: S.solveRequiredDT({ ...st }),
-      reqOff: S.solveRequiredM({ ...st, sbandAfterMaria: false }), reqOn: S.solveRequiredM({ ...st, sbandAfterMaria: true }) };
-    cache.noMaria = S.auxPair({ ...st, epLaw: 'required', reqM: cache.req.M ?? 1, maria_on: false }).tower.failT;
+    const b = { ...st, SCF_M4N: 1 };
+    cache = { key, req: S.solveRequiredM({ ...b, epLaw: 'none' }), reqDT: S.solveRequiredDT(b),
+      reqOff: S.solveRequiredM({ ...b, sbandAfterMaria: false }), reqOn: S.solveRequiredM({ ...b, sbandAfterMaria: true }),
+      w: H.solveWorkmanship(b) };
+    cache.noMaria = S.auxPair({ ...b, epLaw: 'required', reqM: cache.req.M ?? 1, maria_on: false }).tower.failT;
+    cache.noMariaW = S.auxPair({ ...b, epLaw: 'none', SCF_M4N: cache.w ?? 1, maria_on: false }).tower.failT;
   }
   st.reqM = cache.req.M ?? 1;
+  st.SCF_M4N = st.epLaw === 'workmanship' ? (cache.w ?? 1) : 1;
+  if (st.autoBeta) {
+    const bkey = key + st.epLaw + JSON.stringify([st.qM4, st.kJump, st.phi_mainTower, st.sunPk_main, st.K_ew, st.rect, st.g, st.S_per_MW, st.duty430, st.dutyS, st.lowE_transfer, st.dose_Qref, st.dose_Mmax]);
+    if (cache.bkey !== bkey) { cache.bkey = bkey; const r = S.solveBetaMain(st); if (r.beta !== null) st.beta_main = +r.beta.toFixed(3); registry.forEach(f => f()); }
+  }
   const casc = S.cascade(st);
   const pair = S.auxPair(st);
   const mech = mechanisms();
   renderResults(casc, mech);
+  renderCause();
   renderTimeline(casc, pair);
   renderStructure(casc);
   renderCreep();
@@ -163,7 +184,7 @@ function mechanisms() {
   const cab = M.CABLES.auxMain, phi = st.phi_auxTower, t = 2005;
   const parts = S.socketJ(t, st, cab, phi);
   const T = st.Tmean_C + 273.15;
-  const { tauMouth } = M.socketShear(600, cab, st.Le_in * M.C.IN, st.SCF);
+  const { tauMouth } = M.socketShear(600, cab, S.LeFor(st, M.CABLES.auxMain), st.SCF);
   let joule = 1, windAC = 1, windR = 1, lowE = 1;
   for (const p of parts) {
     const dT = M.socketDeltaT(p.P);
@@ -186,31 +207,92 @@ function renderResults(casc, mech) {
   const ev = Object.fromEntries(casc.events.map(e => [e.id, e.t]));
   const req = cache.req.M, dT = cache.reqDT.dT;
   const jPeak = mech.jS ? mech.jS.j_Amm2 : 0;
+  const audit = H.mechanismAudit({ ...st, SCF_M4N: 1 }, req || 1);
+  const bestR = Math.min(...audit.rows.filter(r => r.ratio).map(r => r.ratio));
+  const hh = H.harshness(st);
   const tiles = [
-    ['Needed creep acceleration', req ? '×' + f2(req, 1) : '>10⁵', 'Uniform multiplier on ordinary zinc creep from 1997 that fails M4N-T on 10 Aug 2020'],
-    ['…or a hotter socket', dT !== null ? '+' + f2(dT, 1) + ' °C' : '>80 °C', 'Sustained extra temperature that does the same with no electrical effect'],
-    ['Radar current in the zinc', sci(jPeak, 1) + ' A/mm²', 'S-band (1 MW), aux tower socket, while transmitting. The lowest reported EP threshold is 0.035 A/mm².'],
+    ['Speed-up M4N-T needed', req ? '×' + f2(req, 1) : '>10⁵', 'Over the platform-end sockets on the same cables, from 1997, to fail on 10 Aug 2020'],
+    ['Radar long-exposure shortfall', big(bestR) + '×', 'More current than the radar could induce, for the most favourable electroplastic mechanism'],
+    ['Ordinary-creep alternative', cache.w ? '+' + f2((cache.w - 1) * 100, 0) + '% stress' : '—', `Extra local zinc stress in that one socket. Arecibo conditions are already ×${f2(hh.total, 0)} harsher than a typical socket.`],
     ['Model first failure', ev['M4N-T'] ? dateOf(ev['M4N-T']) : 'none', ev['M4N-T'] ? `${days(ev['M4N-T'], M.OBS.failures[0].t) >= 0 ? '+' : ''}${days(ev['M4N-T'], M.OBS.failures[0].t)} days vs. record (2020-08-10)` : 'With these settings M4N-T survives'],
   ];
   $('tiles').innerHTML = tiles.map(([k, n, s]) => `<div class="tile"><div class="k">${k}</div><div class="n">${n}</div><div class="s">${s}</div></div>`).join('');
-
-  const best = Math.max(mech.joule, mech.windAC, mech.windR, mech.lowE);
   const lawName = EP_LAWS.find(l => l[0] === st.epLaw)[1];
+  const mf = casc.events.filter(e => e.id.startsWith('M4-'));
   $('verdict').innerHTML = `
-    <p>Ordinary power-law creep in pure zinc, calibrated so an ordinary socket moves less than ${st.baseSlip_in.toFixed(3)} in. in ${st.baseYears} years, leaves the auxiliary tower socket at about ${f2(S.auxPair({ ...st, epLaw: 'none' }).tower.s.at(-1), 2)} in. of pullout by 2021. It never fails. To match the record (≤½ in. through 2011, 1⅛ in. by 2019, failure in August 2020), the zinc at M4N-T had to creep about <b>${req ? f2(req, 0) : '—'} times faster</b> than ordinary zinc from 1997 onward. The alternative is running about <b>${dT !== null ? f2(dT, 0) : '—'} °C hotter</b> all the time.</p>
-    <p>With the current settings, the measured or derivable mechanisms supply at most <b>×${f2(best, 3)}</b>${mech.dose > 1.001 ? `. The unconstrained dose law is set to give ×${f2(mech.dose, 1)}` : ''}. Joule heating from the radar current is negligible: microwatts, against tens of watts of sunlight on the same socket. Electron wind mostly cancels because the 2.38 GHz current reverses 2.4 billion times a second. Only a <em>rectified</em> component or an unknown long-term "dose" effect could close the gap. Neither has been measured in zinc. That is the honest size of the hypothesis the committee calls low-current electroplasticity.</p>
-    <p>Mechanism now driving the timeline: <b>${lawName}</b>. In the cascade, M4-4 fails ${ev['M4-4'] ? dateOf(ev['M4-4']) + ` (${days(ev['M4-4'], M.OBS.failures[1].t)} d vs. record)` : 'not at all'}. The next main fails ${(() => { const n = casc.events.filter(e => e.id.startsWith('M4-'))[1]; return n ? dateOf(n.t) + ` (${days(n.t, M.OBS.failures[2].t)} d vs. 1 Dec)` : 'not at all'; })()}. ${cache.noMaria ? `Without Maria's slip step, the same multiplier still fails M4N-T, on ${dateOf(cache.noMaria)}. The creep was already underway, and the storm brought the failure forward.` : `Without Maria's slip step, M4N-T survives past 2021 at the same multiplier. That agrees with the committee's view that, absent Maria, the telescope would still have been standing in 2020, with its accelerated creep still unaddressed.`} The main-cable timing depends on hidden wire damage (β). The model matches the record only when the M4 mains had lost roughly a third of their strength, which agrees with the committee's view that their true safety factor was near 1.0.</p>
-    <div class="flag">Socket filler: the report and the zinc samples tested (ASTM B6, 99.5% Zn) describe zinc. No magnesium plug appears in the record. The <a href="#galv" data-jump="galv">Galvanic / plug metal</a> tab lets you put Mg (or Al, Pb…) in the electrochemical circuit and see what it does.</div>`;
+    <p><b>Short answer: probably not the radar.</b> Calibrated on the auxiliary platform-end sockets that never moved, the zinc at M4N-T's tower end had to creep about ${req ? f2(req, 0) : '—'}× faster. Followed from its governing equations, no electrical mechanism stores a long-term "dose", and the best of them falls short by ${big(bestR)}× in current. See <a href="#cause" data-jump="cause">Long exposure &amp; cause</a>.</p>
+    <p><b>The likely cause</b> is ordinary power-law creep under unusual conditions. Arecibo's sockets carried about 46% of breaking strength as permanent dead load, at tropical temperatures, with sun on the tower tops: ×${f2(hh.total, 0)} faster creep than a typical socket. The 1997 cables used larger wires, which put ${Math.round((hh.tauAux / hh.tauMain - 1) * 100)}% more shear on the zinc. On top of that, one socket only had to be built about ${cache.w ? Math.round((cache.w - 1) * 100) : '—'}% worse than its siblings. Hurricane Maria pushed it past the point where the zinc wedge stops gripping.</p>
+    <p>Timeline now driven by: <b>${lawName}</b>. Model cascade: M4N-T ${ev['M4N-T'] ? dateOf(ev['M4N-T']) : '—'}, ${mf[0] ? mf[0].id + ' ' + dateOf(mf[0].t) : 'no main failure'}, ${mf[1] ? mf[1].id + ' ' + dateOf(mf[1].t) : '—'}. Record: 10 Aug, 6 Nov, 1 Dec 2020.</p>
+    <div class="flag">Socket filler: the report and the zinc samples tested (ASTM B6, 99.5% Zn) describe zinc. No magnesium plug appears in the record. The <a href="#galv" data-jump="galv">Galvanic / plug metal</a> tab lets you put Mg (or Al, Pb…) in the electrochemical circuit.</div>`;
   $('verdict').querySelectorAll('[data-jump]').forEach(a => a.onclick = (e) => { e.preventDefault(); show(a.dataset.jump); });
 
   // gap bars, log scale from 1 to max(req, best)*2
   const rows = [
     ['Joule heating (RF)', mech.joule], ['Electron wind, pure AC', mech.windAC], [`Electron wind, ${Math.round(Math.max(st.rect, 0.1) * 100)}% rectified`, mech.windR],
-    ['Low-energy EP (Al7050 data)', mech.lowE], ['Charge-dose hypothesis (no data; set on Radar tab)', mech.dose], ['Solar heating offset (creep tab)', mech.solar],
+    ['Low-energy EP (Al7050 data)', mech.lowE], ['Charge-dose hypothesis (no data; set on Radar tab)', mech.dose],
+    ['Ordinary creep: weaker M4N-T socket (+' + (cache.w ? Math.round((cache.w - 1) * 100) : 0) + '% stress)', cache.w ? Math.pow(cache.w, M.ZINC.n) : 1],
   ];
   const top = Math.max(req || 10, ...rows.map(r => r[1])) * 1.6;
   const pos = (v) => Math.max(0, Math.log10(Math.max(v, 1)) / Math.log10(top) * 100);
   $('gapChart').innerHTML = `<div class="bars">${rows.map(([k, v], i) => `<div class="row"><span>${k}</span><div class="track"><div class="fill" style="width:${pos(v)}%"></div>${req ? `<div class="req${i ? ' nolbl' : ''}" style="left:${pos(req)}%"></div>` : ''}</div><span class="val">×${v < 1.001 ? sci(v, 3) : f2(v, v < 10 ? 3 : 1)}</span></div>`).join('')}</div>`;
+}
+
+
+// ---------------------------------------------------------------- cause
+function renderCause() {
+  const reqM = cache.req.M ?? 1, w = cache.w;
+  const d = H.doses(st), a = H.mechanismAudit({ ...st, SCF_M4N: 1 }, reqM), h = H.harshness(st);
+  const odds = w ? H.tailOdds(w, st.sigmaSCF) : null;
+  const best = a.rows.reduce((m, r) => r.ratio && r.ratio < m.ratio ? r : m, { ratio: Infinity });
+
+  $('doseTable').innerHTML = `<table><tr><th>Exposure</th><th class="num">Charge ∫|j|dt (C/mm²)</th><th class="num">Joule energy ∫ρj²dt (J/m³)</th></tr>
+    <tr class="hl"><td>${d.arecibo.label} <span class="cap">(${Math.round(d.arecibo.hours).toLocaleString()} h transmitting)</span></td><td class="num">${sci(d.arecibo.Q, 1)}</td><td class="num">${sci(d.arecibo.W, 1)}</td></tr>
+    ${d.lab.map(l => `<tr><td>${l.label}</td><td class="num">${sci(l.Q, 1)}</td><td class="num">${sci(l.W, 1)}</td></tr>`).join('')}</table>
+    <p class="cap">By total charge, Arecibo's zinc received about ${big(d.arecibo.Q / d.lab[2].Q)}× more than the zinc creep experiments. By Joule energy, the two are comparable. That is why the idea is tempting. It only works if the zinc somehow <em>remembers</em> the current.</p>`;
+
+  $('auditTable').innerHTML = `<table><tr><th>Mechanism</th><th>Governing law</th><th>Accumulates?</th><th>Survives 2.38 GHz AC?</th><th class="num">Gives at Arecibo</th><th class="num">j needed (A/mm²)</th><th class="num">× available</th><th class="num">Field needed (W/m²)</th></tr>
+    ${a.rows.map(r => `<tr><td>${r.mech}</td><td class="cap">${r.law}</td><td>${r.memory}</td><td>${r.ac}</td><td class="num">×${r.gives < 1.0001 ? '1.000' : r.gives.toFixed(4)}</td><td class="num">${r.jNeed ? sci(r.jNeed, 1) : '—'}</td><td class="num">${r.ratio ? sci(r.ratio, 1) : '—'}</td><td class="num">${r.Sneed ? sci(r.Sneed, 1) : (r.note || '—')}</td></tr>`).join('')}</table>
+    <p class="cap">Available: ${sci(a.jAvail, 2)} A/mm² rms in the aux tower-socket zinc under S-band, at ${f2(a.S, 0)} W/m² on the cables and ${Math.round(a.duty * 100)}% duty. To reach ×${f2(reqM, 1)} on average, the effect must be ×${f2(a.Mon, 0)} while transmitting. Occupational exposure limits are about 50 W/m². Every needed field is at least ${big(best.Sneed / 50)}× that limit.</p>`;
+
+  const bars = [
+    ['Sustained load, 46% vs ' + Math.round(st.fleetLoadFrac * 100) + '% MBS', h.load], ['Tropical climate, ' + st.Tmean_C + ' vs ' + st.fleetT_C + ' °C', h.climate], ['Sun on tower-top sockets', h.sun],
+    ['Combined: Arecibo aux tower socket vs. a typical socket', h.total], ['Aux (¼ in wires) vs original main (13/64 in) zinc', h.auxVsMain], ['Tower end vs platform end, same cable', h.towerVsPlat],
+  ];
+  const top = Math.max(...bars.map(b => b[1])) * 1.3, pos = (v) => Math.log10(v) / Math.log10(top) * 100;
+  $('harshBars').innerHTML = `<p class="cap">Creep-rate multipliers from the same power law. Nothing here is fitted except the zinc constant A, and A cancels in every ratio.</p>
+    <div class="bars">${bars.map(([k, v], i) => `<div class="row"><span>${i === 3 ? '<b>' + k + '</b>' : k}</span><div class="track"><div class="fill" style="width:${pos(v)}%;${i === 3 ? '' : 'opacity:.75'}"></div></div><span class="val">×${f2(v, 1)}</span></div>`).join('')}</div>
+    <div class="readout" style="margin-top:14px">
+      <div><b>${w ? '+' + f2((w - 1) * 100, 0) + '%' : '—'}</b><span>Extra zinc stress in M4N-T's socket (brooming or casting) needed to fail it on 10 Aug 2020 with no electrical effect</span></div>
+      <div><b>${odds ? f2(odds.expected, 1) : '—'}</b><span>Expected sockets that bad among Arecibo's 785, at σ = ${st.sigmaSCF}</span></div>
+      <div><b>${f2(h.tauAux / h.tauMain, 2)}×</b><span>Zinc shear in aux vs main sockets at nearly the same cable safety factor (2.19 vs 2.10)</span></div>
+      <div><b>${cache.noMariaW ? dateOf(cache.noMariaW) : 'after 2021'}</b><span>M4N-T failure in this scenario without Maria's slip</span></div>
+    </div>`;
+
+  const Y = '<b>Yes</b>', P = 'Partly', N = 'No';
+  const rows = [
+    ['Failure despite cable SF > 2', Y, Y, 'Creep is time-dependent. The safety factor measures fast-load strength.'],
+    ['Never seen in a century elsewhere', P, Y, `LEP has the uniqueness but not the magnitude (§2). Ordinary creep: Arecibo is ×${f2(h.total, 0)} harsher than a ${Math.round(st.fleetLoadFrac * 100)}% MBS socket at ${st.fleetT_C} °C. Few spelter sockets carry ~46% MBS as permanent dead load in the tropics.`],
+    ['Young aux socket failed before 57-year-old mains', P, Y, `Bigger wires mean less bonded zinc per unit of steel strength: ${f2(h.tauAux / h.tauMain, 2)}× the shear, ×${f2(h.auxVsMain, 1)} the creep rate.`],
+    ['Aux platform ends: no creep in 23 yr', P, P, `Used here to calibrate. Shade and 15.7 kip less load give ×${f2(h.towerVsPlat, 1)} vs tower ends. The rest sits inside the 1/8 in reading increments.`],
+    ['All tower ends ≥ their platform ends', P, P, 'Five known pairs: 1 in 32 by pure chance. Sun and cable weight bias it the same way. Most gaps are a single 1/8 in step.'],
+    ['No measurable change 2003 → 2011', Y, Y, 'The predicted rate, a few hundredths of an inch per year, stays under the 1/8 in inspection resolution over 8 years.'],
+    ['Acceleration after Maria (radar largely off)', N, Y, 'Storm slip pushes a creeping socket past wedge-loss into tertiary creep. A radar-driven effect should slow when the radar stops.'],
+    ['Fewer wire breaks after 1974 / none in aux', P, N, 'Neither creep model predicts wire breaks. The dry-air system (1972 mains, 1995 aux) is the simpler explanation, and the report notes it.'],
+  ];
+  $('scorecard').innerHTML = `<table><tr><th>Observation</th><th>Radar LEP</th><th>Ordinary creep</th><th>Why</th></tr>${rows.map(r => `<tr><td>${r[0]}</td><td style="text-align:center">${r[1]}</td><td style="text-align:center">${r[2]}</td><td class="cap">${r[3]}</td></tr>`).join('')}</table><p class="cap">Yes: explains it quantitatively · Partly: consistent but not decisive · No: contradicts it or says nothing</p>`;
+
+  $('causeVerdict').innerHTML = `<h2>Is long-exposure electroplasticity the cause?</h2>
+    <p><b>Very unlikely, on first principles.</b> To fail M4N-T on schedule, its zinc had to creep about ×${f2(reqM, 1)} faster than the platform-end sockets on the same cables. Of the ways a current can act on zinc, only electromigration leaves a lasting change. At 2.38 GHz the current reverses before atoms can move, so even with generous rectification the net drift over 23 years is nanometres. Every other route works only while current flows, so no "dose" accumulates. The strongest of them needs about ${big(best.ratio)}× more current than the radar could induce, which means about ${big(best.Sneed)} W/m² on the cables, against roughly ${f2(a.S, 0)} W/m² available. The long-exposure equivalence holds on paper (§1) but has no mechanism behind it.</p>
+    <h2>Then what was the cause?</h2>
+    <p><b>Most likely ordinary power-law creep of the zinc, under conditions few spelter sockets ever see.</b> Combined with Maria and one below-average socket, that is enough:</p>
+    <ul>
+      <li><b>Permanent high load.</b> About 46% of breaking strength, almost all dead load, 24 hours a day for decades. With creep rising as stress<sup>4.5</sup>, that alone is ×${f2(h.load, 1)} versus a socket at ${Math.round(st.fleetLoadFrac * 100)}%.</li>
+      <li><b>Heat.</b> A 23.7 °C site mean plus noon sun on tower-top sockets adds ×${f2(h.climate * h.sun, 1)} versus a ${st.fleetT_C} °C climate. Zinc sits at T/Tm ≈ 0.43 here, already in its creep range.</li>
+      <li><b>The 1997 cable choice.</b> The auxiliary cables used ¼ in wires. At the same safety factor, that leaves ${Math.round((h.tauAux / h.tauMain - 1) * 100)}% more shear on the zinc than the original mains, and ×${f2(h.auxVsMain, 1)} the creep rate. This explains why the young aux socket went first.</li>
+      <li><b>One weak socket.</b> M4N-T needs only about ${w ? Math.round((w - 1) * 100) : '—'}% more local zinc stress than its siblings, from brooming or casting. With hand-made sockets, about ${odds ? f2(odds.expected, 0) : '—'} of 785 would be that bad. TT and NASA both found brooming imperfections, though the committee did not rank M4N-T worst.</li>
+      <li><b>Maria as the trigger.</b> Storm loading added slip that took the socket past the point where the zinc wedge stops gripping. From there, tertiary creep and load shedding onto the outer wires ran to failure. The mains then failed under redistributed load once hidden wire damage had cut their margin to about 1.0.</li>
+    </ul>
+    <div class="flag">This is the NASA/TT diagnosis (low socket margin under high sustained load), extended with two first-principles factors that answer the committee's "why only here?": tropical temperature with solar heating, and the larger wire size in the 1997 cables. It is a better-supported explanation, not a proof. The open inputs are the socket temperature history and the real brooming scatter. Both could be measured on the recovered sockets the committee asked NSF to release.</div>`;
 }
 
 // ---------------------------------------------------------------- timeline
@@ -317,7 +399,7 @@ function renderStructure(casc) {
 
 // ---------------------------------------------------------------- creep
 function renderCreep() {
-  const cab = M.CABLES.auxMain, Le = st.Le_in * M.C.IN;
+  const cab = M.CABLES.auxMain, Le = S.LeFor(st, M.CABLES.auxMain);
   const A = S.calibratedA(st);
   const T = st.creepT + 273.15;
   const sh = M.socketShear(st.creepLoad, cab, Le, st.SCF);
@@ -352,9 +434,9 @@ function renderEM(mech) {
   const t = 2005, cab = M.CABLES.auxMain;
   const sockets = [['Aux tower', st.phi_auxTower, M.CABLES.auxMain], ['Aux platform', st.phi_auxPlatform, M.CABLES.auxMain], ['Main tower', st.phi_mainTower, M.CABLES.origMain]];
   const rows = M.RADARS.map(r => {
-    const S = S_of(r), f = M.fieldsFromS(S), I = M.inducedCurrent({ S, D_m: cab.D_in * M.C.IN, g: st.g });
-    const per = sockets.map(([n, phi, c]) => M.zincCurrentDensity({ I, phi, cable: c, f: r.f, Le_m: st.Le_in * M.C.IN }));
-    return { r, S, f, I, per };
+    const Sx = S_of(r), f = M.fieldsFromS(Sx), I = M.inducedCurrent({ S: Sx, D_m: cab.D_in * M.C.IN, g: st.g });
+    const per = sockets.map(([n, phi, c]) => M.zincCurrentDensity({ I, phi, cable: c, f: r.f, Le_m: S.LeFor(st, c) }));
+    return { r, S: Sx, f, I, per };
   });
   function S_of(r) { return S.radarS(r.Pavg, st); }
   $('emTable').innerHTML = `<table>
@@ -386,7 +468,7 @@ function renderGalv() {
   const base = { rhoFilm: st.rhoFilm, filmThk_m: st.filmThk_um * 1e-6, path_m: st.path_mm / 1000, width_m: st.width_mm / 1000, rp_ohm_m2: st.rp, area_m2: st.area_cm2 / 1e4 };
   const g = M.galvanicCouple({ anode: st.anode, cathode: st.cathode, ...base });
   const jdc = M.dcZincDensity(g.I * st.galvanicPath, M.CABLES.auxMain);
-  const { tauMouth } = M.socketShear(600, M.CABLES.auxMain, st.Le_in * M.C.IN, st.SCF);
+  const { tauMouth } = M.socketShear(600, M.CABLES.auxMain, S.LeFor(st, M.CABLES.auxMain), st.SCF);
   const ew = M.epElectronWind({ tau: tauMouth, j_Amm2: jdc / Math.SQRT2, K_MPa_per_Amm2: st.K_ew, rectified: 0, ac: false });
   const lowE = M.epLowEnergy({ j_Amm2: jdc, transfer: st.lowE_transfer });
   const a = M.METALS[st.anode], c = M.METALS[st.cathode];
@@ -427,6 +509,12 @@ function renderSources() {
     <tr><td>Radar powers and dates</td><td>430 MHz 150 kW avg · S-band 450 kW (1974) · 1 MW CW (1997)</td><td>NASEM ch. 1. Post-Maria status from NASEM ch. 2 and JPL (Dec 2017).</td></tr>
     <tr><td>Field on cables</td><td>${st.S_per_MW} W/m² per MW</td><td>Power over the ~213 m illuminated aperture column. Order-of-magnitude only.</td></tr>
     <tr><td>Induced current</td><td>I ≈ g·H·πD</td><td>Physical optics. g carries all resonance and geometry uncertainty.</td></tr>
+    <tr><td>Site temperature</td><td>23.7 °C mean</td><td>Arecibo Observatory station, 1981–2010 (CIMH Caribbean climatology)</td></tr>
+    <tr><td>Calibration of A (default)</td><td>≤ 1/16 in creep in 23 yr</td><td>Aux platform-end sockets: 4 of 5 never moved past the ⅜ in seating (NASEM ch. 3)</td></tr>
+    <tr><td>Solar heating</td><td>6.4 °C noon rise, tower sockets</td><td>Surface heat balance αG/(πh), α 0.3, G 1,000 W/m², h 15 W/m²K. Platform sockets assumed half-shaded.</td></tr>
+    <tr><td>Fleet comparison</td><td>33% MBS sustained, 12 °C</td><td>Assumed typical bridge hanger or stay socket in a temperate climate. Adjustable.</td></tr>
+    <tr><td>Electron wind coefficient</td><td>(ρ<sub>D</sub>/N<sub>D</sub>) n<sub>e</sub> e / b, ρ<sub>D</sub>/N<sub>D</sub> = 10⁻²⁵ Ω·m³</td><td>Free-electron estimate (Conrad; Lahiri et al. 2019). Ab-initio upper range: MPa at 10⁸–10⁹ A/m² (Gurrutxaga-Lerma).</td></tr>
+    <tr><td>Electromigration</td><td>Z* = 3, boundary diffusion Q = 60.5 kJ/mol</td><td>Order-of-magnitude values for zinc</td></tr>
     <tr><td>EP laws</td><td>three options</td><td>Electron wind (Conrad), low-energy EP (Bumgardner 2020, Al7050), and the committee's long-term low-current hypothesis, written as a charge dose</td></tr>
   </table>
   <h2 style="margin-top:28px">Sources</h2>
@@ -439,6 +527,9 @@ function renderSources() {
     <li>Conrad, H. (1998). Some effects of an electric field on the plastic deformation of metals and ceramics. <em>Mater. Res. Innov.</em> 2, 1–8.</li>
     <li>Stashenko, Troitskii &amp; Spitsyn (1983). Action of current pulses on zinc single crystals during creep. <em>Phys. Status Solidi (a)</em> 79, 549.</li>
     <li>Lahiri, Shanthraj &amp; Roters (2019). Understanding the mechanisms of electroplasticity from a crystal plasticity perspective. <em>MSMSE</em> 27, 085006.</li>
+    <li>Conrad, Sprecher et al.: Zn single-crystal EP threshold 10³–10⁴ A/cm² (DTIC ADA301673).</li>
+    <li>Gurrutxaga-Lerma, B. Ab initio theory of electron drag and wind forces on dislocations. <em>Phys. Rev. Materials</em>.</li>
+    <li>Caribbean Institute for Meteorology and Hydrology: Arecibo Observatory mean temperature 1981–2010.</li>
     <li>Taylor et al. (2019). Arecibo radar observations of (3200) Phaethon, Dec 2017. <a href="https://arxiv.org/abs/1902.00969">arXiv:1902.00969</a></li>
   </ul>
   <p class="cap">Figures from the reports are not reproduced here. Numbers are cited with their figure or page.</p>`;

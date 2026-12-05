@@ -65,13 +65,20 @@ export function plcRate(tau, T, A, m = ZINC) {
 
 // Average the Arrhenius part over a daily sinusoidal temperature cycle.
 // Creep is so temperature-sensitive that the hot afternoon dominates.
-export function cycleAveragedRate(tau, Tmean, Tamp, A, m = ZINC, steps = 48) {
+// sunPk: extra socket temperature at solar noon (half-sine over daylight),
+// from a surface heat balance  dT = alpha * G * A_proj / (h * A_surf).
+export function cycleAveragedRate(tau, Tmean, Tamp, A, m = ZINC, steps = 48, sunPk = 0) {
   let s = 0;
   for (let i = 0; i < steps; i++) {
-    const T = Tmean + Tamp * Math.sin(2 * Math.PI * i / steps);
+    const ph = Math.sin(2 * Math.PI * i / steps);
+    const T = Tmean + Tamp * ph + sunPk * Math.max(0, ph);
     s += plcRate(tau, T, A, m);
   }
   return s / steps;
+}
+export function solarPeakRise({ alpha = 0.3, G = 1000, h = 15, shade = 0 }) {
+  // cylinder in sun: projected/surface area = 1/pi
+  return alpha * G * (1 - shade) / (h * Math.PI);
 }
 
 // Mean shear on the wire/zinc interface: tension spread over the embedded
@@ -211,9 +218,9 @@ export function dcZincDensity(I, cable) {
 //   C(s) = MBS * (1 - loss * clamp((s - s_c)/(s_f - s_c)))
 // Failure when T > C(s).
 // ---------------------------------------------------------------------------
-export function calibrateA({ cable, T_kip, Tmean, Tamp, Le_m, SCF, Lz_m, targetSlip_in, years }) {
+export function calibrateA({ cable, T_kip, Tmean, Tamp, Le_m, SCF, Lz_m, targetSlip_in, years, sunPk = 0 }) {
   const { tauMouth } = socketShear(T_kip, cable, Le_m, SCF);
-  const r1 = cycleAveragedRate(tauMouth, Tmean, Tamp, 1);
+  const r1 = cycleAveragedRate(tauMouth, Tmean, Tamp, 1, ZINC, 48, sunPk);
   const slip_m = targetSlip_in * C.IN;
   return slip_m / (Lz_m * r1 * years * C.YEAR);
 }
@@ -226,7 +233,7 @@ export function socketState(p, s, L, t, Q) {
   const over = Math.max(0, s - p.s_c_in) / p.s_c_in;
   const tauEff = tauMouth * (1 + p.kw * over);
   const em = p.emMult ? p.emMult(t, Q) : { M: 1, j: 0 };
-  const g = cycleAveragedRate(tauEff, p.Tmean + p.dTsun / 2, p.Tamp + p.dTsun / 2, p.A) * em.M;
+  const g = cycleAveragedRate(tauEff, p.Tmean, p.Tamp, p.A, ZINC, 48, p.sunPk || 0) * em.M;
   const rate_in_yr = p.Lz_m * g / C.IN * C.YEAR;
   const frac = Math.min(1, Math.max(0, (s - p.s_c_in) / (p.s_f_in - p.s_c_in)));
   const hidden = Math.max(0, 1 - (p.beta || 0) * Math.max(0, s - (p.seat_in ?? 0.375)));
